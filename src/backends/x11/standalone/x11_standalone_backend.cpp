@@ -288,6 +288,7 @@ void X11StandaloneBackend::doUpdateOutputs()
     QVector<Output *> changed;
     QVector<Output *> added;
     QVector<Output *> removed = m_outputs;
+    QHash<QString, Output *> outputAliases;
 
     if (Xcb::Extensions::self()->isRandrAvailable()) {
         T resources(rootWindow());
@@ -323,6 +324,7 @@ void X11StandaloneBackend::doUpdateOutputs()
                     }
                 }
 
+                X11Output *output = nullptr;
                 for (int k = 0; k < info->num_outputs; ++k) {
                     auto xcbOutput = info.outputs()[k];
                     Xcb::RandR::OutputInfo outputInfo(xcbOutput, resources->config_timestamp);
@@ -330,7 +332,14 @@ void X11StandaloneBackend::doUpdateOutputs()
                         continue;
                     }
 
-                    X11Output *output = findX11Output(outputInfo.name());
+                    const QString name = outputInfo.name();
+                    if (output) {
+                        // KWin represents a shared CRTC once, but clients can name any of its attached connectors.
+                        outputAliases.insert(name, output);
+                        continue;
+                    }
+
+                    output = findX11Output(name);
                     if (output) {
                         changed.append(output);
                         removed.removeOne(output);
@@ -365,7 +374,7 @@ void X11StandaloneBackend::doUpdateOutputs()
                     }
 
                     X11Output::Information information;
-                    information.name = outputInfo.name();
+                    information.name = name;
                     information.physicalSize = physicalSize;
 
                     auto edidProperty = Xcb::RandR::OutputProperty(xcbOutput, atoms->edid, XCB_ATOM_INTEGER, 0, 100, false, false);
@@ -388,7 +397,6 @@ void X11StandaloneBackend::doUpdateOutputs()
 
                     output->setInformation(information);
                     output->setState(state);
-                    break;
                 }
             }
         }
@@ -413,6 +421,8 @@ void X11StandaloneBackend::doUpdateOutputs()
             nativeOutput->updateEnabled(true);
         }
     }
+
+    m_outputAliases = std::move(outputAliases);
 
     // Outputs have to be removed last to avoid the case where there are no enabled outputs.
     for (Output *output : std::as_const(removed)) {
@@ -451,6 +461,14 @@ X11Output *X11StandaloneBackend::findX11Output(const QString &name) const
         }
     }
     return nullptr;
+}
+
+Output *X11StandaloneBackend::findOutput(const QString &name) const
+{
+    if (Output *output = m_outputAliases.value(name)) {
+        return output;
+    }
+    return OutputBackend::findOutput(name);
 }
 
 Outputs X11StandaloneBackend::outputs() const

@@ -17,6 +17,7 @@
 // Qt
 #include <QElapsedTimer>
 #include <QFlags>
+#include <QMargins>
 #include <QPixmap>
 #include <QPointer>
 #include <QWindow>
@@ -337,6 +338,18 @@ private:
     void focusInEvent(xcb_focus_in_event_t *e);
     void focusOutEvent(xcb_focus_out_event_t *e);
     void damageNotifyEvent();
+
+    void readLayerShellProperties();
+    void updateLayerShellGeometry();
+    QRectF layerShellGeometry(const QSizeF &size) const;
+
+    struct LayerShellProperties
+    {
+        Qt::Edges anchors;
+        QMargins margins;
+        QString output;
+    };
+    std::optional<LayerShellProperties> m_layerShellProperties;
 
     bool buttonPressEvent(xcb_window_t w, int button, int state, int x, int y, int x_root, int y_root, xcb_timestamp_t time = XCB_CURRENT_TIME);
     bool buttonReleaseEvent(xcb_window_t w, int button, int state, int x, int y, int x_root, int y_root);

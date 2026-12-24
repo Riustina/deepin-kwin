@@ -11,6 +11,7 @@
 #include "x11window.h"
 // kwin
 #include "core/output.h"
+#include "core/outputbackend.h"
 #if KWIN_BUILD_ACTIVITIES
 #include "activities.h"
 #endif
@@ -65,6 +66,7 @@
 // c++
 #include <cmath>
 #include <csignal>
+#include <limits>
 
 // Put all externs before the namespace statement to allow the linker
 // to resolve them properly
@@ -1004,6 +1006,8 @@ bool X11Window::manage(xcb_window_t w, bool isMapped)
     } else {
         ready_for_painting = true; // set to true in case compositing is turned on later. bug #160393
     }
+
+    readLayerShellProperties();
 
     if (isShown()) {
         bool allow;
@@ -4027,12 +4031,153 @@ const QPointF X11Window::calculateGravitation(bool invert) const
     }
 }
 
+void X11Window::readLayerShellProperties()
+{
+    m_layerShellProperties.reset();
+    if (kwinApp()->operationMode() != Application::OperationModeX11 || !isDesktop()) {
+        return;
+    }
+
+    Xcb::Property anchorsProperty(false, window(), atoms->deepin_wm_layer_shell_anchors, XCB_ATOM_ATOM, 0, 4);
+    Xcb::Property marginsProperty(false, window(), atoms->deepin_wm_layer_shell_margins, XCB_ATOM_ANY, 0, 4);
+    Xcb::Property outputProperty(false, window(), atoms->deepin_wm_layer_shell_output, XCB_ATOM_ANY, 0, 256);
+    bool anchorsValid = false;
+    bool marginsValid = false;
+    const auto anchors = anchorsProperty.value<const xcb_atom_t *>(nullptr, &anchorsValid);
+    const int32_t *margins = marginsProperty.value<const int32_t *>(32, XCB_ATOM_INTEGER, nullptr, &marginsValid);
+    if (!marginsValid) {
+        margins = marginsProperty.value<const int32_t *>(32, XCB_ATOM_CARDINAL, nullptr, &marginsValid);
+    }
+    QByteArray output = outputProperty.toByteArray(8, atoms->utf8_string);
+    if (output.isNull()) {
+        output = outputProperty.toByteArray();
+    }
+    if (!anchorsValid || !marginsValid || output.isEmpty()
+        || anchorsProperty->bytes_after || marginsProperty->bytes_after || outputProperty->bytes_after
+        || anchorsProperty->value_len != marginsProperty->value_len) {
+        return;
+    }
+
+    LayerShellProperties properties;
+    properties.output = QString::fromUtf8(output);
+    for (uint32_t i = 0; i < anchorsProperty->value_len; ++i) {
+        if (marginsProperty->type == XCB_ATOM_CARDINAL && margins[i] < 0) {
+            return;
+        }
+        Qt::Edge edge;
+        if (anchors[i] == atoms->deepin_wm_anchors_top) {
+            edge = Qt::TopEdge;
+            properties.margins.setTop(margins[i]);
+        } else if (anchors[i] == atoms->deepin_wm_anchors_bottom) {
+            edge = Qt::BottomEdge;
+            properties.margins.setBottom(margins[i]);
+        } else if (anchors[i] == atoms->deepin_wm_anchors_left) {
+            edge = Qt::LeftEdge;
+            properties.margins.setLeft(margins[i]);
+        } else if (anchors[i] == atoms->deepin_wm_anchors_right) {
+            edge = Qt::RightEdge;
+            properties.margins.setRight(margins[i]);
+        } else {
+            return;
+        }
+        if (properties.anchors.testFlag(edge)) {
+            return;
+        }
+        properties.anchors |= edge;
+    }
+
+    m_layerShellProperties = std::move(properties);
+    if (isDecorated()) {
+        // A mapped normal window can become a desktop after KWin has decorated it.
+        detectNoBorder();
+        noborder = rules()->checkNoBorder(noborder || m_motif.noBorder());
+        updateDecoration(false);
+    }
+    connect(workspace(), &Workspace::outputsChanged, this, &X11Window::updateLayerShellGeometry, Qt::UniqueConnection);
+    updateLayerShellGeometry();
+}
+
+QRectF X11Window::layerShellGeometry(const QSizeF &size) const
+{
+    if (!m_layerShellProperties || !isDesktop()) {
+        return {};
+    }
+
+    const auto &properties = *m_layerShellProperties;
+    const Output *output = kwinApp()->outputBackend()->findOutput(properties.output);
+    if (!output || output->isPlaceholder() || !workspace()->outputs().contains(output)) {
+        return {};
+    }
+
+    // Lay out each axis in X11 pixels, the units used in MARGINS.
+    const QRectF bounds = Xcb::toXNative(output->fractionalGeometry());
+    const auto layoutAxis = [&](qreal start, qreal length, qreal windowLength, Qt::Edge startEdge, Qt::Edge endEdge,
+                                int startMargin, int endMargin) -> std::pair<qreal, qreal> {
+        if (properties.anchors.testFlag(startEdge) && properties.anchors.testFlag(endEdge)) {
+            return {start + startMargin, length - startMargin - endMargin};
+        }
+        if (properties.anchors.testFlag(startEdge)) {
+            return {start + startMargin, windowLength};
+        }
+        if (properties.anchors.testFlag(endEdge)) {
+            return {start + length - windowLength - endMargin, windowLength};
+        }
+        return {start + (length - windowLength) / 2, windowLength};
+    };
+    const auto [x, width] = layoutAxis(bounds.x(), bounds.width(), size.width() * kwinApp()->xwaylandScale(),
+                                       Qt::LeftEdge, Qt::RightEdge, properties.margins.left(), properties.margins.right());
+    const auto [y, height] = layoutAxis(bounds.y(), bounds.height(), size.height() * kwinApp()->xwaylandScale(),
+                                        Qt::TopEdge, Qt::BottomEdge, properties.margins.top(), properties.margins.bottom());
+
+    // ConfigureWindow geometry is limited to signed positions and unsigned sizes in 16-bit X11 coordinates.
+    if (x < std::numeric_limits<int16_t>::min() || x > std::numeric_limits<int16_t>::max()
+        || y < std::numeric_limits<int16_t>::min() || y > std::numeric_limits<int16_t>::max()
+        || width < 1 || width > std::numeric_limits<uint16_t>::max()
+        || height < 1 || height > std::numeric_limits<uint16_t>::max()) {
+        return {};
+    }
+    return Xcb::fromXNative(QRect(qRound(x), qRound(y), qRound(width), qRound(height)));
+}
+
+void X11Window::updateLayerShellGeometry()
+{
+    const QRectF geometry = layerShellGeometry(moveResizeGeometry().size());
+    if (geometry.isValid() && geometry != moveResizeGeometry()) {
+        moveResize(geometry);
+    }
+}
+
 // co-ordinate are in kwin logical
 void X11Window::configureRequest(int value_mask, qreal rx, qreal ry, qreal rw, qreal rh, int gravity, bool from_tool)
 {
     const int configurePositionMask = XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y;
     const int configureSizeMask = XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT;
     const int configureGeometryMask = configurePositionMask | configureSizeMask;
+
+    if (m_layerShellProperties && (value_mask & configureGeometryMask)) {
+        // The output determines position and stretched sizes. Client-sized axes still use the normal sizing hints.
+        const Qt::Edges horizontal = Qt::LeftEdge | Qt::RightEdge;
+        const Qt::Edges vertical = Qt::TopEdge | Qt::BottomEdge;
+        const Qt::Edges anchors = m_layerShellProperties->anchors;
+        const bool resizeWidth = (value_mask & XCB_CONFIG_WINDOW_WIDTH) && (anchors & horizontal) != horizontal;
+        const bool resizeHeight = (value_mask & XCB_CONFIG_WINDOW_HEIGHT) && (anchors & vertical) != vertical;
+        QSizeF frameSize = frameGeometry().size();
+        if (resizeWidth || resizeHeight) {
+            QSizeF requestedSize = clientSize();
+            if (resizeWidth) {
+                requestedSize.setWidth(rw);
+            }
+            if (resizeHeight) {
+                requestedSize.setHeight(rh);
+            }
+            frameSize = rules()->checkSize(clientSizeToFrameSize(constrainClientSize(requestedSize)));
+        }
+        const QRectF geometry = layerShellGeometry(frameSize);
+        if (geometry.isValid()) {
+            moveResize(geometry);
+            return;
+        }
+    }
 
     // "maximized" is a user setting -> we do not allow the client to resize itself
     // away from this & against the users explicit wish

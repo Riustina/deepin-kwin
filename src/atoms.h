@@ -83,6 +83,15 @@ public:
     Xcb::Atom deepin_scissor_window;
     Xcb::Atom deepin_prohibit_screenshot;
     Xcb::Atom deepin_net_supported;
+    Xcb::Atom net_supported;
+    Xcb::Atom deepin_wm_layer_shell;
+    Xcb::Atom deepin_wm_layer_shell_anchors;
+    Xcb::Atom deepin_wm_layer_shell_margins;
+    Xcb::Atom deepin_wm_layer_shell_output;
+    Xcb::Atom deepin_wm_anchors_top;
+    Xcb::Atom deepin_wm_anchors_bottom;
+    Xcb::Atom deepin_wm_anchors_left;
+    Xcb::Atom deepin_wm_anchors_right;
     Xcb::Atom deepin_net_effect;
     Xcb::Atom deepin_net_startup;
     Xcb::Atom deepin_net_radius;
