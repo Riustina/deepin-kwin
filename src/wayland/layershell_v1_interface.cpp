@@ -46,7 +46,7 @@ public:
     QMargins margins;
     QSize desiredSize = QSize(0, 0);
     int exclusiveZone = 0;
-    quint32 acknowledgedConfigure;
+    quint32 acknowledgedConfigure = 0;
     bool acknowledgedConfigureIsSet = false;
     bool acceptsFocus = false;
 };
@@ -54,7 +54,8 @@ public:
 class LayerSurfaceV1InterfacePrivate : public SurfaceRole, public QtWaylandServer::zwlr_layer_surface_v1
 {
 public:
-    LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface);
+    LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface,
+                                   LayerSurfaceV1Interface::Layer layer);
 
     void commit() override;
 
@@ -62,6 +63,7 @@ public:
     LayerShellV1Interface *shell;
     QPointer<SurfaceInterface> surface;
     QPointer<OutputInterface> output;
+    const LayerSurfaceV1Interface::Layer initialLayer;
     LayerSurfaceV1State current;
     LayerSurfaceV1State pending;
     QQueue<quint32> serials;
@@ -147,11 +149,15 @@ Display *LayerShellV1Interface::display() const
     return d->display;
 }
 
-LayerSurfaceV1InterfacePrivate::LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface)
+LayerSurfaceV1InterfacePrivate::LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface,
+                                                              LayerSurfaceV1Interface::Layer layer)
     : SurfaceRole(surface, QByteArrayLiteral("layer_surface_v1"))
     , q(q)
     , surface(surface)
+    , initialLayer(layer)
 {
+    current.layer = layer;
+    pending.layer = layer;
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_destroy_resource(Resource *resource)
@@ -258,6 +264,18 @@ void LayerSurfaceV1InterfacePrivate::commit()
         return;
     }
 
+    if (!surface->isMapped() && firstBufferAttached) {
+        isCommitted = false;
+        firstBufferAttached = false;
+        isConfigured = false;
+        serials.clear();
+
+        current = LayerSurfaceV1State();
+        current.layer = initialLayer;
+        pending = current;
+        return;
+    }
+
     if (pending.acknowledgedConfigureIsSet) {
         current.acknowledgedConfigure = pending.acknowledgedConfigure;
         pending.acknowledgedConfigureIsSet = false;
@@ -285,18 +303,6 @@ void LayerSurfaceV1InterfacePrivate::commit()
                                error_invalid_size,
                                "the layer surface has a height of 0 but its anchor "
                                "doesn't include the top and the bottom screen edge");
-        return;
-    }
-
-    // detect reset
-    if (!surface->isMapped() && firstBufferAttached) {
-        isCommitted = false;
-        firstBufferAttached = false;
-        isConfigured = false;
-
-        current = LayerSurfaceV1State();
-        pending = LayerSurfaceV1State();
-
         return;
     }
 
@@ -333,11 +339,8 @@ LayerSurfaceV1Interface::LayerSurfaceV1Interface(LayerShellV1Interface *shell,
                                                  Layer layer,
                                                  const QString &scope,
                                                  wl_resource *resource)
-    : d(new LayerSurfaceV1InterfacePrivate(this, surface))
+    : d(new LayerSurfaceV1InterfacePrivate(this, surface, layer))
 {
-    d->current.layer = layer;
-    d->pending.layer = layer;
-
     d->shell = shell;
     d->output = output;
     d->scope = scope;

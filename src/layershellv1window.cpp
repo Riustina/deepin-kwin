@@ -23,6 +23,7 @@ static NET::WindowType scopeToType(const QString &scope)
 {
     static const QHash<QString, NET::WindowType> scopeToType{
         {QStringLiteral("desktop"), NET::Desktop},
+        {QStringLiteral("dde-shell/desktop"), NET::Desktop},
         {QStringLiteral("dock"), NET::Dock},
         {QStringLiteral("crititical-notification"), NET::CriticalNotification},
         {QStringLiteral("notification"), NET::Notification},
@@ -71,6 +72,8 @@ LayerShellV1Window::LayerShellV1Window(LayerSurfaceV1Interface *shellSurface,
             this, &LayerShellV1Window::scheduleRearrange);
     connect(shellSurface, &LayerSurfaceV1Interface::layerChanged,
             this, &LayerShellV1Window::scheduleRearrange);
+    connect(shellSurface, &LayerSurfaceV1Interface::layerChanged,
+            this, &LayerShellV1Window::updateLayer);
     connect(shellSurface, &LayerSurfaceV1Interface::marginsChanged,
             this, &LayerShellV1Window::scheduleRearrange);
     connect(shellSurface, &LayerSurfaceV1Interface::anchorChanged,
@@ -224,12 +227,13 @@ void LayerShellV1Window::moveResizeInternal(const QRectF &rect, MoveResizeMode m
     }
 
     const QSizeF requestedClientSize = frameSizeToClientSize(rect.size());
-    if (requestedClientSize != clientSize()) {
-        if (immediateResize) {
-            updateGeometry(rect);
-        }
-        m_shellSurface->sendConfigure(rect.size().toSize());
-    } else {
+    const QSize configureSize = rect.size().toSize();
+    // The client may still be applying an older configure even when its current buffer fits again.
+    if (m_lastConfiguredSize != configureSize) {
+        m_shellSurface->sendConfigure(configureSize);
+        m_lastConfiguredSize = configureSize;
+    }
+    if (immediateResize || requestedClientSize == clientSize()) {
         updateGeometry(rect);
         return;
     }

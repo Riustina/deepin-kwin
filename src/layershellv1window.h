@@ -63,6 +63,7 @@ private:
     LayerShellV1Integration *m_integration;
     KWaylandServer::LayerSurfaceV1Interface *m_shellSurface;
     NET::WindowType m_windowType;
+    QSize m_lastConfiguredSize;
 };
 
 } // namespace KWin

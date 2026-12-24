@@ -148,7 +148,8 @@ void LinuxDmaBufParamsV1::zwp_linux_buffer_params_v1_create(Resource *resource, 
     m_attrs.height = height;
     m_attrs.format = format;
 
-    LinuxDmaBufV1ClientBuffer *clientBuffer = m_integration->rendererInterface()->importBuffer(std::move(m_attrs), flags);
+    auto *renderer = m_integration->rendererInterface();
+    LinuxDmaBufV1ClientBuffer *clientBuffer = renderer ? renderer->importBuffer(std::move(m_attrs), flags) : nullptr;
     if (!clientBuffer) {
         send_failed(resource->handle);
         return;
@@ -190,7 +191,8 @@ void LinuxDmaBufParamsV1::zwp_linux_buffer_params_v1_create_immed(Resource *reso
     m_attrs.height = height;
     m_attrs.format = format;
 
-    LinuxDmaBufV1ClientBuffer *clientBuffer = m_integration->rendererInterface()->importBuffer(std::move(m_attrs), flags);
+    auto *renderer = m_integration->rendererInterface();
+    LinuxDmaBufV1ClientBuffer *clientBuffer = renderer ? renderer->importBuffer(std::move(m_attrs), flags) : nullptr;
     if (!clientBuffer) {
         wl_resource_post_error(resource->handle, error_invalid_wl_buffer, "importing the supplied dmabufs failed");
         return;
