@@ -217,6 +217,16 @@ void TestLayerShellV1Interface::testDesiredSize()
     QVERIFY(desiredSizeChangedSpy.wait());
 
     QCOMPARE(serverShellSurface->desiredSize(), QSize(10, 20));
+
+    QSignalSpy acknowledgedSpy(serverShellSurface, &LayerSurfaceV1Interface::configureAcknowledged);
+    const auto first = serverShellSurface->sendConfigure(QSize(10, 20));
+    const auto latest = serverShellSurface->sendConfigure(QSize(20, 30));
+    clientShellSurface->ack_configure(first);
+    clientShellSurface->ack_configure(latest);
+    clientSurface->commit(KWayland::Client::Surface::CommitFlag::None);
+    QVERIFY(acknowledgedSpy.wait());
+    QCOMPARE(acknowledgedSpy.count(), 1);
+    QCOMPARE(acknowledgedSpy.first().first().toUInt(), latest);
 }
 
 void TestLayerShellV1Interface::testScope()

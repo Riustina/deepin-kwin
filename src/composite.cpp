@@ -313,6 +313,12 @@ Compositor::~Compositor()
 
 bool Compositor::attemptOpenGLCompositing()
 {
+    // Initializing EGL can advertise DMA-BUF support to Wayland clients.
+    const QByteArray forceEnv = qgetenv("KWIN_COMPOSE");
+    if (!forceEnv.isEmpty() && forceEnv != "O2" && forceEnv != "O2ES") {
+        return false;
+    }
+
     // Some broken drivers crash on glXQuery() so to prevent constant KWin crashes:
     if (openGLCompositingIsBroken()) {
         qCWarning(KWIN_CORE) << "KWin has detected that your OpenGL library is unsafe to use";
@@ -335,14 +341,8 @@ bool Compositor::attemptOpenGLCompositing()
         return false;
     }
 
-    const QByteArray forceEnv = qgetenv("KWIN_COMPOSE");
     if (!forceEnv.isEmpty()) {
-        if (qstrcmp(forceEnv, "O2") == 0 || qstrcmp(forceEnv, "O2ES") == 0) {
-            qCDebug(KWIN_CORE) << "OpenGL 2 compositing enforced by environment variable";
-        } else {
-            // OpenGL 2 disabled by environment variable
-            return false;
-        }
+        qCDebug(KWIN_CORE) << "OpenGL 2 compositing enforced by environment variable";
     } else {
         if (!backend->isDirectRendering()) {
             return false;

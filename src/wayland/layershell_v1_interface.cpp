@@ -14,6 +14,9 @@
 #include <QPointer>
 #include <QQueue>
 
+#include <limits>
+#include <optional>
+
 #include "qwayland-server-wlr-layer-shell-unstable-v1.h"
 
 namespace KWaylandServer
@@ -46,15 +49,14 @@ public:
     QMargins margins;
     QSize desiredSize = QSize(0, 0);
     int exclusiveZone = 0;
-    quint32 acknowledgedConfigure;
-    bool acknowledgedConfigureIsSet = false;
     bool acceptsFocus = false;
 };
 
 class LayerSurfaceV1InterfacePrivate : public SurfaceRole, public QtWaylandServer::zwlr_layer_surface_v1
 {
 public:
-    LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface);
+    LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface,
+                                   LayerSurfaceV1Interface::Layer layer);
 
     void commit() override;
 
@@ -62,12 +64,14 @@ public:
     LayerShellV1Interface *shell;
     QPointer<SurfaceInterface> surface;
     QPointer<OutputInterface> output;
+    const LayerSurfaceV1Interface::Layer initialLayer;
     LayerSurfaceV1State current;
     LayerSurfaceV1State pending;
     QQueue<quint32> serials;
     QString scope;
     bool isClosed = false;
-    bool isConfigured = false;
+    std::optional<quint32> pendingAcknowledgement;
+    bool hasAcknowledgedConfigure = false;
     bool isCommitted = false;
     bool firstBufferAttached = false;
 
@@ -147,11 +151,15 @@ Display *LayerShellV1Interface::display() const
     return d->display;
 }
 
-LayerSurfaceV1InterfacePrivate::LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface)
+LayerSurfaceV1InterfacePrivate::LayerSurfaceV1InterfacePrivate(LayerSurfaceV1Interface *q, SurfaceInterface *surface,
+                                                              LayerSurfaceV1Interface::Layer layer)
     : SurfaceRole(surface, QByteArrayLiteral("layer_surface_v1"))
     , q(q)
     , surface(surface)
+    , initialLayer(layer)
 {
+    current.layer = layer;
+    pending.layer = layer;
 }
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_destroy_resource(Resource *resource)
@@ -162,6 +170,10 @@ void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_destroy_resource(Reso
 
 void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_set_size(Resource *resource, uint32_t width, uint32_t height)
 {
+    if (width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max()) {
+        wl_resource_post_error(resource->handle, error_invalid_size, "layer surface size is out of range");
+        return;
+    }
     pending.desiredSize = QSize(width, height);
 }
 
@@ -233,8 +245,7 @@ void LayerSurfaceV1InterfacePrivate::zwlr_layer_surface_v1_ack_configure(Resourc
         }
     }
     if (!isClosed) {
-        pending.acknowledgedConfigure = serial;
-        pending.acknowledgedConfigureIsSet = true;
+        pendingAcknowledgement = serial;
     }
 }
 
@@ -258,17 +269,22 @@ void LayerSurfaceV1InterfacePrivate::commit()
         return;
     }
 
-    if (pending.acknowledgedConfigureIsSet) {
-        current.acknowledgedConfigure = pending.acknowledgedConfigure;
-        pending.acknowledgedConfigureIsSet = false;
-        Q_EMIT q->configureAcknowledged(pending.acknowledgedConfigure);
+    if (!surface->isMapped() && firstBufferAttached) {
+        isCommitted = false;
+        firstBufferAttached = false;
+        pendingAcknowledgement.reset();
+        hasAcknowledgedConfigure = false;
+        serials.clear();
+
+        current = LayerSurfaceV1State();
+        current.layer = initialLayer;
+        pending = current;
+        return;
     }
 
-    if (Q_UNLIKELY(surface->isMapped() && !isConfigured)) {
-        wl_resource_post_error(resource()->handle,
-                               error_invalid_surface_state,
-                               "a buffer has been attached to a layer surface prior "
-                               "to the first layer_surface.configure event");
+    if (Q_UNLIKELY(surface->isMapped() && !hasAcknowledgedConfigure && !pendingAcknowledgement)) {
+        wl_resource_post_error(resource()->handle, error_invalid_surface_state,
+                               "a buffer has been attached before acknowledging a layer surface configure");
         return;
     }
 
@@ -288,16 +304,9 @@ void LayerSurfaceV1InterfacePrivate::commit()
         return;
     }
 
-    // detect reset
-    if (!surface->isMapped() && firstBufferAttached) {
-        isCommitted = false;
-        firstBufferAttached = false;
-        isConfigured = false;
-
-        current = LayerSurfaceV1State();
-        pending = LayerSurfaceV1State();
-
-        return;
+    if (const auto serial = std::exchange(pendingAcknowledgement, std::nullopt)) {
+        hasAcknowledgedConfigure = true;
+        Q_EMIT q->configureAcknowledged(*serial);
     }
 
     const LayerSurfaceV1State previous = std::exchange(current, pending);
@@ -333,11 +342,8 @@ LayerSurfaceV1Interface::LayerSurfaceV1Interface(LayerShellV1Interface *shell,
                                                  Layer layer,
                                                  const QString &scope,
                                                  wl_resource *resource)
-    : d(new LayerSurfaceV1InterfacePrivate(this, surface))
+    : d(new LayerSurfaceV1InterfacePrivate(this, surface, layer))
 {
-    d->current.layer = layer;
-    d->pending.layer = layer;
-
     d->shell = shell;
     d->output = output;
     d->scope = scope;
@@ -450,7 +456,6 @@ quint32 LayerSurfaceV1Interface::sendConfigure(const QSize &size)
     d->serials << serial;
 
     d->send_configure(serial, size.width(), size.height());
-    d->isConfigured = true;
 
     return serial;
 }

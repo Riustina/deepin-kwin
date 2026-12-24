@@ -15,6 +15,10 @@
 
 #include <QTimer>
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 using namespace KWaylandServer;
 
 namespace KWin
@@ -65,25 +69,25 @@ void LayerShellV1Integration::destroyWindow(LayerSurfaceV1Interface *shellSurfac
     }
 }
 
-static void adjustWorkArea(const LayerSurfaceV1Interface *shellSurface, QRect *workArea)
+static void adjustWorkArea(const LayerSurfaceV1Interface *shellSurface, QRectF *workArea)
 {
     switch (shellSurface->exclusiveEdge()) {
     case Qt::LeftEdge:
-        workArea->adjust(shellSurface->leftMargin() + shellSurface->exclusiveZone(), 0, 0, 0);
+        workArea->adjust(qreal(shellSurface->leftMargin()) + shellSurface->exclusiveZone(), 0, 0, 0);
         break;
     case Qt::RightEdge:
-        workArea->adjust(0, 0, -shellSurface->rightMargin() - shellSurface->exclusiveZone(), 0);
+        workArea->adjust(0, 0, -qreal(shellSurface->rightMargin()) - shellSurface->exclusiveZone(), 0);
         break;
     case Qt::TopEdge:
-        workArea->adjust(0, shellSurface->topMargin() + shellSurface->exclusiveZone(), 0, 0);
+        workArea->adjust(0, qreal(shellSurface->topMargin()) + shellSurface->exclusiveZone(), 0, 0);
         break;
     case Qt::BottomEdge:
-        workArea->adjust(0, 0, 0, -shellSurface->bottomMargin() - shellSurface->exclusiveZone());
+        workArea->adjust(0, 0, 0, -qreal(shellSurface->bottomMargin()) - shellSurface->exclusiveZone());
         break;
     }
 }
 
-static void rearrangeLayer(const QList<LayerShellV1Window *> &windows, QRect *workArea,
+static void rearrangeLayer(const QList<LayerShellV1Window *> &windows, QRectF *workArea,
                            LayerSurfaceV1Interface::Layer layer, bool exclusive)
 {
     for (LayerShellV1Window *window : windows) {
@@ -96,59 +100,56 @@ static void rearrangeLayer(const QList<LayerShellV1Window *> &windows, QRect *wo
             continue;
         }
 
-        QRect bounds;
-        if (shellSurface->exclusiveZone() == -1) {
-            bounds = window->desiredOutput()->geometry();
-        } else {
-            bounds = *workArea;
+        // The desktop background covers the output even when the client uses zone zero.
+        const bool isDesktopBackground = window->isDesktop()
+            && layer == LayerSurfaceV1Interface::BackgroundLayer && shellSurface->exclusiveZone() == 0;
+        QRectF bounds = shellSurface->exclusiveZone() == -1 || isDesktopBackground
+            ? QRectF(window->desiredOutput()->geometry())
+            : *workArea;
+
+        const Qt::Edges anchors = shellSurface->anchor();
+        bounds.adjust(anchors.testFlag(Qt::LeftEdge) ? shellSurface->leftMargin() : 0,
+                      anchors.testFlag(Qt::TopEdge) ? shellSurface->topMargin() : 0,
+                      anchors.testFlag(Qt::RightEdge) ? -qreal(shellSurface->rightMargin()) : 0,
+                      anchors.testFlag(Qt::BottomEdge) ? -qreal(shellSurface->bottomMargin()) : 0);
+
+        QSizeF size = shellSurface->desiredSize();
+        if (size.width() == 0) {
+            size.setWidth(bounds.width());
         }
+        if (size.height() == 0) {
+            size.setHeight(bounds.height());
+        }
+        QRectF geometry(QPointF(), size);
 
-        QRect geometry(QPoint(0, 0), shellSurface->desiredSize());
-
-        if ((shellSurface->anchor() & AnchorHorizontal) && geometry.width() == 0) {
-            geometry.setLeft(bounds.left());
-            geometry.setWidth(bounds.width());
-        } else if (shellSurface->anchor() & Qt::LeftEdge) {
+        if ((anchors & AnchorHorizontal) == Qt::LeftEdge) {
             geometry.moveLeft(bounds.left());
-        } else if (shellSurface->anchor() & Qt::RightEdge) {
+        } else if ((anchors & AnchorHorizontal) == Qt::RightEdge) {
             geometry.moveRight(bounds.right());
         } else {
-            geometry.moveLeft(bounds.left() + (bounds.width() - geometry.width()) / 2);
+            geometry.moveLeft(bounds.left() + std::trunc((bounds.width() - geometry.width()) / 2));
         }
 
-        if ((shellSurface->anchor() & AnchorVertical) && geometry.height() == 0) {
-            geometry.setTop(bounds.top());
-            geometry.setHeight(bounds.height());
-        } else if (shellSurface->anchor() & Qt::TopEdge) {
+        if ((anchors & AnchorVertical) == Qt::TopEdge) {
             geometry.moveTop(bounds.top());
-        } else if (shellSurface->anchor() & Qt::BottomEdge) {
+        } else if ((anchors & AnchorVertical) == Qt::BottomEdge) {
             geometry.moveBottom(bounds.bottom());
         } else {
-            geometry.moveTop(bounds.top() + (bounds.height() - geometry.height()) / 2);
-        }
-
-        if ((shellSurface->anchor() & AnchorHorizontal) == AnchorHorizontal) {
-            geometry.adjust(shellSurface->leftMargin(), 0, -shellSurface->rightMargin(), 0);
-        } else if (shellSurface->anchor() & Qt::LeftEdge) {
-            geometry.translate(shellSurface->leftMargin(), 0);
-        } else if (shellSurface->anchor() & Qt::RightEdge) {
-            geometry.translate(-shellSurface->rightMargin(), 0);
-        }
-
-        if ((shellSurface->anchor() & AnchorVertical) == AnchorVertical) {
-            geometry.adjust(0, shellSurface->topMargin(), 0, -shellSurface->bottomMargin());
-        } else if (shellSurface->anchor() & Qt::TopEdge) {
-            geometry.translate(0, shellSurface->topMargin());
-        } else if (shellSurface->anchor() & Qt::BottomEdge) {
-            geometry.translate(0, -shellSurface->bottomMargin());
+            geometry.moveTop(bounds.top() + std::trunc((bounds.height() - geometry.height()) / 2));
         }
 
         // Move the window's bottom if its virtual keyboard is overlapping it
-        if (shellSurface->exclusiveZone() >= 0 && !window->virtualKeyboardGeometry().isEmpty() && geometry.bottom() > window->virtualKeyboardGeometry().top()) {
-            geometry.setBottom(window->virtualKeyboardGeometry().top());
+        const QRectF keyboard = window->virtualKeyboardGeometry();
+        if (shellSurface->exclusiveZone() >= 0 && !keyboard.isEmpty()) {
+            geometry.setBottom(std::min(geometry.bottom(), keyboard.top() + 1));
         }
 
-        if (geometry.isValid()) {
+        const auto inRange = [](qreal coordinate) {
+            return coordinate >= std::numeric_limits<int>::min() && coordinate <= std::numeric_limits<int>::max();
+        };
+        if (geometry.isValid() && inRange(geometry.left()) && inRange(geometry.top())
+            && inRange(geometry.right()) && inRange(geometry.bottom())
+            && inRange(geometry.width()) && inRange(geometry.height())) {
             window->moveResize(geometry);
         } else {
             qCWarning(KWIN_CORE) << "Closing a layer shell window due to invalid geometry";
@@ -156,7 +157,7 @@ static void rearrangeLayer(const QList<LayerShellV1Window *> &windows, QRect *wo
             continue;
         }
 
-        if (exclusive && shellSurface->exclusiveZone() > 0) {
+        if (exclusive) {
             adjustWorkArea(shellSurface, workArea);
         }
     }
@@ -182,7 +183,7 @@ static void rearrangeOutput(Output *output)
 {
     const QList<LayerShellV1Window *> windows = windowsForOutput(output);
     if (!windows.isEmpty()) {
-        QRect workArea = output->geometry();
+        QRectF workArea = output->geometry();
 
         rearrangeLayer(windows, &workArea, LayerSurfaceV1Interface::OverlayLayer, true);
         rearrangeLayer(windows, &workArea, LayerSurfaceV1Interface::TopLayer, true);
