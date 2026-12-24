@@ -374,6 +374,13 @@ bool X11Window::windowEvent(xcb_generic_event_t *e)
         if ((dirtyProperties & NET::WMIcon) != 0) {
             getIcons();
         }
+        if (dirtyProperties & NET::WMWindowType) {
+            const bool wasLayerShell = m_layerShellProperties.has_value();
+            readLayerShellProperties();
+            if (wasLayerShell || m_layerShellProperties) {
+                updateLayer();
+            }
+        }
         // Note there's a difference between userTime() and info->userTime()
         // info->userTime() is the value of the property, userTime() also includes
         // updates of the time done by KWin (ButtonPress on windowrapper etc.).
@@ -769,6 +776,10 @@ void X11Window::propertyNotifyEvent(xcb_property_notify_event_t *e)
             checkApplicationMenuObjectPath();
         } else if (e->atom == atoms->deepin_prohibit_screenshot) {
             updateProhibitScreenshot(!e->state);
+        } else if (e->atom == atoms->deepin_wm_layer_shell_anchors
+                   || e->atom == atoms->deepin_wm_layer_shell_margins
+                   || e->atom == atoms->deepin_wm_layer_shell_output) {
+            readLayerShellProperties();
         }
         break;
     }

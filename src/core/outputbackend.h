@@ -84,7 +84,7 @@ public:
     virtual QVector<CompositingType> supportedCompositors() const = 0;
 
     virtual Outputs outputs() const = 0;
-    Output *findOutput(const QString &name) const;
+    virtual Output *findOutput(const QString &name) const;
 
     /**
      * A string of information to include in kwin debug output

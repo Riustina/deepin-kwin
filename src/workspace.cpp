@@ -540,6 +540,11 @@ void Workspace::initializeX11()
     const auto vds = VirtualDesktopManager::self();
     vds->setRootInfo(rootInfo);
     rootInfo->activate();
+    if (kwinApp()->operationMode() == Application::OperationModeX11) {
+        const xcb_atom_t layerShell = atoms->deepin_wm_layer_shell;
+        xcb_change_property(connection(), XCB_PROP_MODE_APPEND, rootWindow(), atoms->net_supported,
+                            XCB_ATOM_ATOM, 32, 1, &layerShell);
+    }
 
     // TODO: only in X11 mode
     // Extra NETRootInfo instance in Client mode is needed to get the values of the properties

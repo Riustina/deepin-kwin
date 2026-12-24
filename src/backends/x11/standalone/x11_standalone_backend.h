@@ -14,6 +14,7 @@
 #include "core/outputbackend.h"
 #include <kwin_export.h>
 
+#include <QHash>
 #include <QObject>
 
 #include <memory>
@@ -69,6 +70,7 @@ public:
 #endif
     RenderLoop *renderLoop() const;
     Outputs outputs() const override;
+    Output *findOutput(const QString &name) const override;
 
     bool applyMirrorModeLayout() override;
     void restoreMirrorModeLayout() override;
@@ -102,6 +104,7 @@ private:
     std::unique_ptr<X11Keyboard> m_keyboard;
     std::unique_ptr<RenderLoop> m_renderLoop;
     QVector<Output *> m_outputs;
+    QHash<QString, Output *> m_outputAliases;
     std::unique_ptr<X11MirrorModeLayout> m_mirrorModeLayout;
 };
 
